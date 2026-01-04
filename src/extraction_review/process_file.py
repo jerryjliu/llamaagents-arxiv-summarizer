@@ -1,29 +1,37 @@
-import asyncio
 import hashlib
 import logging
 import os
-from pathlib import Path
 import tempfile
-from typing import Any, Literal, Annotated
+from typing import Annotated, Literal
 
 import httpx
-from llama_cloud import ExtractRun
 from llama_cloud.client import AsyncLlamaCloud
-from llama_cloud_services.extract import SourceText, LlamaExtract
+from llama_cloud_services import LlamaParse
 from llama_cloud_services.beta.agent_data import (
-    ExtractedData,
-    InvalidExtractionData,
     AsyncAgentDataClient,
+    ExtractedData,
 )
+from llama_index.core.schema import Document
+from llama_index.llms.openai import OpenAI
 from pydantic import BaseModel
-from workflows.resource import Resource
 from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
+from workflows.resource import Resource
 
-from .config import EXTRACT_CONFIG, ExtractionSchema
-from .clients import get_llama_cloud_client, get_data_client, get_llama_extract
+from .clients import get_data_client, get_llama_cloud_client, get_llama_parse, get_llm
+from .config import PaperSummary
 
 logger = logging.getLogger(__name__)
+
+SUMMARIZATION_PROMPT = """You are an expert academic paper analyst. Given the following paper content,
+extract a structured summary including the title, authors, abstract, main contribution,
+methodology, key findings, limitations, and relevant keywords.
+
+Be concise but comprehensive. Focus on the most important information.
+
+Paper content:
+{paper_content}
+"""
 
 
 class FileEvent(StartEvent):
@@ -38,33 +46,57 @@ class FileDownloadedEvent(Event):
     pass
 
 
+class ParsedEvent(Event):
+    markdown_content: str
+
+
+class SummarizedEvent(Event):
+    summary: PaperSummary
+
+
 class Status(Event):
     level: Literal["info", "warning", "error"]
     message: str
 
 
-class ExtractedEvent(Event):
-    data: ExtractedData
-
-
-class ExtractedInvalidEvent(Event):
-    data: ExtractedData[dict[str, Any]]
-
-
-class ExtractionState(BaseModel):
+class ProcessingState(BaseModel):
     file_id: str | None = None
     file_path: str | None = None
     filename: str | None = None
+    file_hash: str | None = None
+
+
+async def download_file_content(url: str, file_path: str) -> None:
+    """Download file content from URL to local path."""
+    async with httpx.AsyncClient() as client:
+        async with client.stream("GET", url) as response:
+            with open(file_path, "wb") as f:
+                async for chunk in response.aiter_bytes():
+                    f.write(chunk)
+
+
+async def parse_document(parser: LlamaParse, file_path: str) -> list[Document]:
+    """Parse a document using LlamaParse and return markdown documents."""
+    result = await parser.aparse(file_path)
+    return await result.aget_markdown_documents()
+
+
+async def generate_summary(llm: OpenAI, content: str) -> PaperSummary:
+    """Generate a structured summary using the LLM."""
+    structured_llm = llm.as_structured_llm(PaperSummary)
+    prompt = SUMMARIZATION_PROMPT.format(paper_content=content)
+    response = await structured_llm.acomplete(prompt)
+    return response.raw
 
 
 class ProcessFileWorkflow(Workflow):
     """
-    Given a file path, this workflow will process a single file through the custom extraction logic.
+    Parses an academic paper and generates a structured summary.
     """
 
     @step()
-    async def run_file(self, event: FileEvent, ctx: Context) -> DownloadFileEvent:
-        logger.info(f"Running file {event.file_id}")
+    async def start(self, event: FileEvent, ctx: Context[ProcessingState]) -> DownloadFileEvent:
+        logger.info(f"Processing paper: {event.file_id}")
         async with ctx.store.edit_state() as state:
             state.file_id = event.file_id
         return DownloadFileEvent()
@@ -73,160 +105,101 @@ class ProcessFileWorkflow(Workflow):
     async def download_file(
         self,
         event: DownloadFileEvent,
-        ctx: Context[ExtractionState],
-        llama_cloud_client: Annotated[
-            AsyncLlamaCloud, Resource(get_llama_cloud_client)
-        ],
+        ctx: Context[ProcessingState],
+        llama_cloud_client: Annotated[AsyncLlamaCloud, Resource(get_llama_cloud_client)],
     ) -> FileDownloadedEvent:
-        """Download the file reference from the cloud storage"""
+        """Download the file from cloud storage."""
         state = await ctx.store.get_state()
         if state.file_id is None:
             raise ValueError("File ID is not set")
-        try:
-            file_metadata = await llama_cloud_client.files.get_file(id=state.file_id)
-            file_url = await llama_cloud_client.files.read_file_content(state.file_id)
 
-            temp_dir = tempfile.gettempdir()
-            filename = file_metadata.name
-            file_path = os.path.join(temp_dir, filename)
-            client = httpx.AsyncClient()
-            # Report progress to the UI
-            logger.info(f"Downloading file {file_url.url} to {file_path}")
+        file_metadata = await llama_cloud_client.files.get_file(id=state.file_id)
+        file_url = await llama_cloud_client.files.read_file_content(state.file_id)
 
-            async with client.stream("GET", file_url.url) as response:
-                with open(file_path, "wb") as f:
-                    async for chunk in response.aiter_bytes():
-                        f.write(chunk)
-            logger.info(f"Downloaded file {file_url.url} to {file_path}")
-            async with ctx.store.edit_state() as state:
-                state.file_path = file_path
-                state.filename = filename
-            return FileDownloadedEvent()
+        temp_dir = tempfile.gettempdir()
+        filename = file_metadata.name
+        file_path = os.path.join(temp_dir, filename)
 
-        except Exception as e:
-            logger.error(f"Error downloading file {state.file_id}: {e}", exc_info=True)
-            ctx.write_event_to_stream(
-                Status(
-                    level="error",
-                    message=f"Error downloading file {state.file_id}: {e}",
-                )
-            )
-            raise e
+        logger.info(f"Downloading {filename}")
+        ctx.write_event_to_stream(Status(level="info", message=f"Downloading {filename}"))
+
+        await download_file_content(file_url.url, file_path)
+
+        # Compute file hash for deduplication
+        with open(file_path, "rb") as f:
+            file_hash = hashlib.sha256(f.read()).hexdigest()
+
+        async with ctx.store.edit_state() as state:
+            state.file_path = file_path
+            state.filename = filename
+            state.file_hash = file_hash
+
+        return FileDownloadedEvent()
 
     @step()
-    async def process_file(
+    async def parse_paper(
         self,
         event: FileDownloadedEvent,
-        ctx: Context[ExtractionState],
-        extractor: Annotated[LlamaExtract, Resource(get_llama_extract)],
-    ) -> ExtractedEvent | ExtractedInvalidEvent:
-        """Runs the extraction against the file"""
+        ctx: Context[ProcessingState],
+        parser: Annotated[LlamaParse, Resource(get_llama_parse)],
+    ) -> ParsedEvent:
+        """Parse the paper PDF into markdown."""
         state = await ctx.store.get_state()
-        if state.file_path is None or state.filename is None:
-            raise ValueError("File path or filename is not set")
-        try:
-            # track the content of the file, so as to be able to de-duplicate
-            file_content = Path(state.file_path).read_bytes()
-            file_hash = hashlib.sha256(file_content).hexdigest()
-            source_text = SourceText(
-                file=state.file_path,
-                filename=state.filename,
-            )
-            logger.info(f"Extracting data from file {state.filename}")
-            ctx.write_event_to_stream(
-                Status(
-                    level="info", message=f"Extracting data from file {state.filename}"
-                )
-            )
-            extracted_result: ExtractRun = await extractor.aextract(
-                data_schema=ExtractionSchema, files=source_text, config=EXTRACT_CONFIG
-            )
-            try:
-                logger.info(f"Extracted data: {extracted_result}")
-                data = ExtractedData.from_extraction_result(
-                    result=extracted_result,
-                    schema=ExtractionSchema,
-                    # retain original file name and id, rather than using the extracted duplicate file
-                    file_name=state.filename,
-                    file_id=state.file_id,
-                    file_hash=file_hash,
-                )
-                return ExtractedEvent(data=data)
-            except InvalidExtractionData as e:
-                logger.error(f"Error validating extracted data: {e}", exc_info=True)
-                return ExtractedInvalidEvent(data=e.invalid_item)
-        except Exception as e:
-            logger.error(
-                f"Error extracting data from file {state.filename}: {e}",
-                exc_info=True,
-            )
-            ctx.write_event_to_stream(
-                Status(
-                    level="error",
-                    message=f"Error extracting data from file {state.filename}: {e}",
-                )
-            )
-            raise e
+        if state.file_path is None:
+            raise ValueError("File path is not set")
+
+        logger.info(f"Parsing paper: {state.filename}")
+        ctx.write_event_to_stream(Status(level="info", message=f"Parsing paper: {state.filename}"))
+
+        documents = await parse_document(parser, state.file_path)
+        markdown_content = "\n\n".join(doc.text for doc in documents)
+
+        return ParsedEvent(markdown_content=markdown_content)
 
     @step()
-    async def record_extracted_data(
+    async def summarize_paper(
         self,
-        event: ExtractedEvent | ExtractedInvalidEvent,
-        ctx: Context,
+        event: ParsedEvent,
+        ctx: Context[ProcessingState],
+        llm: Annotated[OpenAI, Resource(get_llm)],
+    ) -> SummarizedEvent:
+        """Generate a structured summary of the paper."""
+        state = await ctx.store.get_state()
+
+        logger.info(f"Summarizing paper: {state.filename}")
+        ctx.write_event_to_stream(Status(level="info", message=f"Summarizing paper: {state.filename}"))
+
+        summary = await generate_summary(llm, event.markdown_content)
+
+        return SummarizedEvent(summary=summary)
+
+    @step()
+    async def save_summary(
+        self,
+        event: SummarizedEvent,
+        ctx: Context[ProcessingState],
         data_client: Annotated[AsyncAgentDataClient, Resource(get_data_client)],
     ) -> StopEvent:
-        """Records the extracted data to the agent data API"""
-        try:
-            logger.info(f"Recorded extracted data for file {event.data.file_name}")
-            ctx.write_event_to_stream(
-                Status(
-                    level="info",
-                    message=f"Recorded extracted data for file {event.data.file_name}",
-                )
-            )
-            # remove past data when reprocessing the same file
-            if event.data.file_hash:
-                await data_client.delete(
-                    filter={
-                        "file_hash": {
-                            "eq": event.data.file_hash,
-                        },
-                    },
-                )
-                logger.info(
-                    f"Removing past data for file {event.data.file_name} with hash {event.data.file_hash}"
-                )
-            # finally, save the new data
-            item_id = await data_client.create_item(event.data)
-            return StopEvent(
-                result=item_id.id,
-            )
-        except Exception as e:
-            logger.error(
-                f"Error recording extracted data for file {event.data.file_name}: {e}",
-                exc_info=True,
-            )
-            ctx.write_event_to_stream(
-                Status(
-                    level="error",
-                    message=f"Error recording extracted data for file {event.data.file_name}: {e}",
-                )
-            )
-            raise e
+        """Save the summary to agent data storage."""
+        state = await ctx.store.get_state()
+
+        logger.info(f"Saving summary for: {state.filename}")
+        ctx.write_event_to_stream(Status(level="info", message=f"Saving summary for: {state.filename}"))
+
+        # Remove existing data for this file if reprocessing
+        if state.file_hash:
+            await data_client.delete(filter={"file_hash": {"eq": state.file_hash}})
+
+        # Create the extracted data record
+        data = ExtractedData.create(
+            data=event.summary,
+            file_id=state.file_id,
+            file_name=state.filename,
+        )
+
+        item = await data_client.create_item(data)
+
+        return StopEvent(result=item.id)
 
 
 workflow = ProcessFileWorkflow(timeout=None)
-
-if __name__ == "__main__":
-    from dotenv import load_dotenv
-
-    load_dotenv()
-    logging.basicConfig(level=logging.INFO)
-
-    async def main():
-        file = await get_llama_cloud_client().files.upload_file(
-            upload_file=Path("test.pdf").open("rb")
-        )
-        await workflow.run(start_event=FileEvent(file_id=file.id))
-
-    asyncio.run(main())
