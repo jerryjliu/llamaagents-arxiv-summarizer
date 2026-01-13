@@ -1,44 +1,55 @@
 """
-For simple configuration of the extraction review application, just customize this file.
-
-If you need more control, feel free to edit the rest of the application
+Configuration for the arXiv paper summarizer.
 """
 
 from __future__ import annotations
 
-from llama_cloud import ExtractConfig
-from llama_cloud_services.extract import ExtractMode
 from pydantic import BaseModel, Field
 
-# The name of the collection to use for storing extracted data. This will be qualified by the agent name.
-# When developing locally, this will use the _public collection (shared within the project), otherwise agent
-# data is isolated to each agent
-EXTRACTED_DATA_COLLECTION: str = "extraction-review"
+
+# Collection name for storing paper summaries
+EXTRACTED_DATA_COLLECTION: str = "arxiv-paper-summaries"
 
 
-# Modify this to match the fields you want extracted.
-# - Use comments as prompts for the extraction agent.
-# - Make fields optional or specify via a comment to provide a default value when the document may not contain
-# the information.
-# - Sub objects may be provided via sub-classes of BaseModel. Note that dicts are not supported: all available
-#   fields must be defined
-class ExtractionSchema(BaseModel):
-    document_type: str = Field(
-        description="An overarching category for the type of document (e.g. invoice, purchase order, etc.)"
-    )
-    summary: str = Field(
-        description="A 2-3 sentence summary describing the content of the document"
-    )
-    key_points: list[str] = Field(
-        description="A list of key points or insights from the document"
+class PaperSection(BaseModel):
+    """A section from the paper."""
+
+    title: str | None = Field(default=None, description="The section heading")
+    summary: str | None = Field(
+        default=None, description="A brief summary of what this section covers"
     )
 
 
-EXTRACT_CONFIG = ExtractConfig(
-    extraction_mode=ExtractMode.PREMIUM,
-    system_prompt=None,
-    # advanced. Only compatible with Premium mode.
-    use_reasoning=False,
-    cite_sources=False,
-    confidence_scores=True,
-)
+class PaperSummarySchema(BaseModel):
+    """Structured summary of an arXiv paper."""
+
+    title: str | None = Field(default=None, description="The title of the paper")
+    authors: list[str] | None = Field(
+        default=None, description="List of author names"
+    )
+    abstract: str | None = Field(
+        default=None, description="The paper's abstract or a concise summary if abstract is not available"
+    )
+    main_contributions: list[str] | None = Field(
+        default=None,
+        description="The key contributions or novel findings of this paper (3-5 bullet points)",
+    )
+    methodology: str | None = Field(
+        default=None,
+        description="A brief description of the methods or approach used",
+    )
+    key_results: list[str] | None = Field(
+        default=None,
+        description="The main results or conclusions (3-5 bullet points)",
+    )
+    limitations: list[str] | None = Field(
+        default=None,
+        description="Any limitations or future work mentioned by the authors",
+    )
+    keywords: list[str] | None = Field(
+        default=None, description="Key terms and concepts from the paper"
+    )
+
+
+# Alias for compatibility with the template
+ExtractionSchema = PaperSummarySchema
