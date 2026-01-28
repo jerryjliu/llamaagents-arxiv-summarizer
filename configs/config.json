@@ -3,21 +3,43 @@
     "json_schema": {
       "type": "object",
       "properties": {
-        "document_type": {
+        "title": {
+          "type": ["string", "null"],
+          "description": "The title of the research paper"
+        },
+        "authors": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "List of paper authors"
+        },
+        "abstract": {
+          "type": ["string", "null"],
+          "description": "The paper's abstract or executive summary"
+        },
+        "main_contribution": {
           "type": "string",
-          "description": "An overarching category for the type of document (e.g. invoice, purchase order, etc.)"
+          "description": "The primary contribution or novelty of this research"
+        },
+        "methodology": {
+          "type": ["string", "null"],
+          "description": "Brief description of the methodology or approach used"
+        },
+        "key_findings": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "List of key findings or results from the paper"
+        },
+        "limitations": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Limitations or caveats mentioned in the paper"
         },
         "summary": {
           "type": "string",
-          "description": "A 2-3 sentence summary describing the content of the document"
-        },
-        "key_points": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "A list of key points or insights from the document"
+          "description": "A comprehensive 3-5 sentence summary of the entire paper"
         }
       },
-      "required": ["document_type", "summary", "key_points"]
+      "required": ["title", "authors", "abstract", "main_contribution", "methodology", "key_findings", "limitations", "summary"]
     },
     "settings": {
       "extraction_mode": "PREMIUM",
@@ -26,6 +48,12 @@
       "use_reasoning": false,
       "cite_sources": true,
       "confidence_scores": true
+    }
+  },
+  "parse": {
+    "settings": {
+      "tier": "agentic",
+      "version": "latest"
     }
   },
   "split": {

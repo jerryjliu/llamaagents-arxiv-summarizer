@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 # The name of the collection to use for storing extracted data.
 # When developing locally, this will use the _public collection (shared within the project),
 # otherwise agent data is isolated to each agent.
-EXTRACTED_DATA_COLLECTION: str = "extraction-review"
+EXTRACTED_DATA_COLLECTION: str = "paper-summaries"
 
 
 class ExtractSettings(BaseModel):
@@ -94,6 +94,19 @@ class ClassifyConfig(BaseModel):
 
     rules: list[ClassifyRule] = []
     settings: ClassifySettings = ClassifySettings()
+
+
+class ParseSettings(BaseModel):
+    """Parse settings loaded from configs/config.json parse.settings."""
+
+    tier: Literal["cost_effective", "agentic", "agentic_plus", "fast"] = "agentic"
+    version: str = "latest"
+
+
+class ParseConfig(BaseModel):
+    """Parse configuration with settings."""
+
+    settings: ParseSettings = ParseSettings()
 
 
 class JsonSchema(BaseModel):

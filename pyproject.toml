@@ -14,6 +14,7 @@ dependencies = [
     "respx>=0.22.0,<1",
     "llama-cloud>=1.0.0b7",
     "json-schema-to-pydantic>=0.4.8",
+    "llama-index-llms-openai>=0.6.15",
 ]
 
 [dependency-groups]
@@ -51,6 +52,7 @@ timeout_method = "thread"
 [tool.llamadeploy]
 env_files = [".env"]
 llama_cloud = true
+required_env_vars = ["OPENAI_API_KEY"]
 
 [tool.llamadeploy.workflows]
 process-file = "extraction_review.process_file:workflow"

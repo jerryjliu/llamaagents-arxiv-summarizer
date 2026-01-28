@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 
 import pytest
-from extraction_review.clients import fake
+from extraction_review.clients import fake, set_mock_llm_response
 
 # <edit>
 from extraction_review.config import EXTRACTED_DATA_COLLECTION
@@ -44,7 +44,9 @@ async def test_process_file_workflow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
-    # load a file to the mock LlamaCloud server and retrieve its file id (modify if you don't have any files to load as input)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-key")
+
+    # load a file to the mock LlamaCloud server and retrieve its file id
     if fake is not None:
         file_id = fake.files.preload(path="tests/files/test.pdf")
     else:
@@ -52,13 +54,23 @@ async def test_process_file_workflow(
             "Skipping test because it cannot be mocked. Set `FAKE_LLAMA_CLOUD=true` in your environment to enable this test..."
         )
         return
-    try:
-        result = await process_file_workflow.run(start_event=FileEvent(file_id=file_id))
-    except Exception:
-        result = None
+
+    # Set mock LLM response for paper summary
+    set_mock_llm_response({
+        "title": "Test Paper Title",
+        "authors": ["Author One", "Author Two"],
+        "abstract": "This is a test abstract.",
+        "main_contribution": "The main contribution of this paper.",
+        "methodology": "The methodology used.",
+        "key_findings": ["Finding 1", "Finding 2"],
+        "limitations": ["Limitation 1"],
+        "summary": "This is a comprehensive summary of the test paper.",
+    })
+
+    result = await process_file_workflow.run(start_event=FileEvent(file_id=file_id))
+
     assert result is not None
     # all generated agent data IDs are alphanumeric strings with 7 characters
-    # the following assert statements ensure that that is the case
     assert isinstance(result, str)
     assert len(result) == 7
 
